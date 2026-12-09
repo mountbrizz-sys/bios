@@ -1,13 +1,16 @@
-# Free-tier Supabase projects pause after ~7 days with no requests, which
-# makes login fail ("Load failed") until the project is restored by hand.
-# One tiny read a day keeps it awake. Uses the public anon key already in
-# config.js (RLS returns no rows) — no secrets needed.
+# Free-tier Supabase projects pause after a week of "too little user
+# database activity", which makes login fail ("Load failed") until the
+# project is restored by hand. A plain read wasn't enough (paused anyway on
+# 2026-12-04), so this calls keepalive_ping() — a one-row UPDATE defined in
+# supabase/keepalive.sql — twice a day. Uses the public anon key already in
+# config.js, so no secrets are needed.
 name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: '17 9 * * *'   # daily, 09:17 UTC
-  workflow_dispatch:        # "Run workflow" button for a manual test
+    - cron: '17 9 * * *'    # 09:17 UTC
+    - cron: '17 21 * * *'   # 21:17 UTC
+  workflow_dispatch:         # "Run workflow" button for a manual test
 
 permissions:
   contents: read
@@ -17,11 +20,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Ping Supabase
+      - name: Write a heartbeat to Supabase
         run: |
           URL=$(grep -o "https://[a-z0-9]*\.supabase\.co" config.js | head -1)
           KEY=$(sed -n "s/.*BIOS_SUPABASE_ANON_KEY *= *'\([^']*\)'.*/\1/p" config.js)
-          code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' \
-            "$URL/rest/v1/bios_data?select=user_id&limit=1" -H "apikey: $KEY")
-          echo "Supabase answered HTTP $code"
-          test "$code" -lt 400
+          resp=$(curl -s -m 30 -w '\n%{http_code}' -X POST "$URL/rest/v1/rpc/keepalive_ping" \
+            -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
+          code=$(tail -n1 <<<"$resp")
+          body=$(head -n -1 <<<"$resp")
+          echo "Supabase answered HTTP $code: $body"
+          test "$code" = 200
+          # the new timestamp comes back only if the UPDATE really ran
+          grep -q '^"20' <<<"$body"
